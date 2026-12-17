@@ -1,10 +1,21 @@
 """A股收盘筛选器；仅筛选，不交易。Python 3.10+。"""
-import argparse, json, os, re, time
+import argparse, json, os, re, time, threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 import pandas as pd
 import requests
+
+# Bound each HTTP request, including AKShare calls that omit a timeout.
+_original_request = requests.sessions.Session.request
+def bounded_request(self, method, url, **kwargs):
+    t = kwargs.get('timeout')
+    if t is None: kwargs['timeout'] = (6, 12)
+    elif isinstance(t, (int, float)): kwargs['timeout'] = (min(6,t),min(12,t))
+    elif isinstance(t, tuple): kwargs['timeout'] = (min(6,t[0]) if t[0] is not None else 6, min(12,t[1]) if t[1] is not None else 12)
+    return _original_request(self, method, url, **kwargs)
+requests.sessions.Session.request = bounded_request
 
 CST = timezone(timedelta(hours=8))
 ROOT = Path(__file__).resolve().parent
@@ -36,13 +47,14 @@ def config():
 class Client:
     def __init__(self,delay=0.8):
         import akshare as ak
-        self.ak=ak; self.delay=max(0.5,float(delay)); self.last=0
+        self.ak=ak; self.delay=max(0.5,float(delay)); self.last=0; self.lock=threading.Lock()
     def call(self,names,**kwargs):
         for name in names:
             fn=getattr(self.ak,name,None)
             if callable(fn):
-                time.sleep(max(0,self.delay-(time.monotonic()-self.last)))
-                self.last=time.monotonic()
+                with self.lock:
+                    time.sleep(max(0,self.delay-(time.monotonic()-self.last)))
+                    self.last=time.monotonic()
                 return fn(**kwargs)
         raise Unready('AKShare接口不存在：'+','.join(names))
 
@@ -122,18 +134,28 @@ def verify_candidate(api,code,d,start,r,agreement=False):
     raise Unready('；'.join(errors))
 
 def scan(api,d,c):
+    print(f'[{now().isoformat()}] 核验交易日历',flush=True)
     if not calendar(api,d):return {'status':'holiday','date':d}
+    print('开始读取股票名录',flush=True)
     errors=[]; names={}; universe_ok=True
     try:names=universe(api)
     except Exception as e:universe_ok=False;errors.append('股票名录：'+str(e))
     snapshots={}
-    for source,fns in [('em',['stock_zh_a_spot_em']),('sina',['stock_zh_a_spot_sina','stock_zh_a_spot']),('tx',['stock_zh_a_spot_tx'])]:
-        try:
-            x=spot_normalize(api.call(fns))
-            if len(x)<1000:raise Unready('快照行数过少')
-            snapshots[source]=x
-            print(f'{source}快照: {len(x)}条',flush=True)
-        except Exception as e:errors.append(f'{source}快照：{type(e).__name__}: {e}');print(errors[-1],flush=True)
+    sources=[('em',['stock_zh_a_spot_em']),('sina',['stock_zh_a_spot_sina','stock_zh_a_spot']),('tx',['stock_zh_a_spot_tx'])]
+    def get_spot(source,fns):
+        print(f'开始 {source} 快照',flush=True)
+        x=spot_normalize(api.call(fns))
+        if len(x)<1000:raise Unready('快照行数过少')
+        return x
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        tasks={pool.submit(get_spot,source,fns):source for source,fns in sources}
+        for task in as_completed(tasks):
+            source=tasks[task]
+            try:
+                x=task.result(); snapshots[source]=x
+                print(f'{source}快照: {len(x)}条',flush=True)
+            except Exception as e:errors.append(f'{source}快照：{type(e).__name__}: {e}');print(errors[-1],flush=True)
+    snapshots={s:snapshots[s] for s,_ in sources if s in snapshots}
     if not snapshots:raise Unready('；'.join(errors))
     codes=set(names).union(*(set(x.index) for x in snapshots.values()))
     missing=[];unverified={};candidates={};covered=0;st=0;inactive=0;disagreements=[]
@@ -155,14 +177,25 @@ def scan(api,d,c):
     start=(datetime.strptime(d,'%Y%m%d')-timedelta(days=1095)).strftime('%Y%m%d')
     rows=[];checked=0
     print(f'待核验候选: {len(candidates)}',flush=True)
-    for code,(r,agree,name) in candidates.items():
-        try:hit,mas,pct,source=verify_candidate(api,code,d,start,r,agree)
-        except Exception as e:unverified[code]=str(e);continue
-        checked+=1
-        if hit and pct_ok(pct):rows.append({'代码':code+'.'+market(code).upper(),'名称':name,'涨幅%':float(pct),'收盘':float(r.close),'最低':float(r.low),'最高':float(r.high),'MA60':str(mas[0]),'MA120':str(mas[1]),'MA250':str(mas[2]),'均线来源':source})
-    rows.sort(key=lambda r:-r['涨幅%'])
-    status='partial' if missing or unverified or not universe_ok or disagreements or len(snapshots)<2 else 'provisional'
-    return dict(status=status,date=d,source='AKShare '+','.join(snapshots)+'（快照逐股日期未提供）',eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unverified,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive)
+    pending=set(candidates)
+    def report():
+        rows.sort(key=lambda r:-r['涨幅%'])
+        unresolved={**{k:'尚未完成核验' for k in sorted(pending)},**unverified}
+        status='partial' if missing or unresolved or not universe_ok or disagreements or len(snapshots)<2 else 'provisional'
+        return dict(status=status,date=d,source='AKShare '+','.join(snapshots)+'（快照逐股日期未提供）',eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unresolved,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive)
+    save(report())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tasks={pool.submit(verify_candidate,api,code,d,start,r,agree):code for code,(r,agree,name) in candidates.items()}
+        for i,task in enumerate(as_completed(tasks),1):
+            code=tasks[task];r,agree,name=candidates[code];pending.remove(code)
+            try:
+                hit,mas,pct,source=task.result();checked+=1
+                if hit and pct_ok(pct):rows.append({'代码':code+'.'+market(code).upper(),'名称':name,'涨幅%':float(pct),'收盘':float(r.close),'最低':float(r.low),'最高':float(r.high),'MA60':str(mas[0]),'MA120':str(mas[1]),'MA250':str(mas[2]),'均线来源':source})
+            except Exception as e:unverified[code]=str(e)
+            if i%5==0 or i==len(tasks):
+                print(f'候选核验进度 {i}/{len(tasks)}，符合 {len(rows)}，失败 {len(unverified)}',flush=True)
+                save(report())
+    return report()
 
 def save(r):
     OUT.mkdir(exist_ok=True)
@@ -175,6 +208,10 @@ def save(r):
 def notify(c,title,body):
     print(title+'\n'+body,flush=True)
     if not c.get('BARK_KEY'):return
+    if os.getenv('GITHUB_EVENT_NAME')=='schedule':
+        target=now().replace(hour=15,minute=10,second=0,microsecond=0)
+        wait=(target-now()).total_seconds()
+        if wait>0:time.sleep(wait)
     r=requests.post(c.get('BARK_SERVER','https://api.day.app').rstrip('/')+'/push',json={'device_key':c['BARK_KEY'],'title':title,'body':body,'group':'A股收盘选股'},timeout=15)
     if not r.ok or r.json().get('code')!=200:raise RuntimeError('Bark推送失败，请查看本地报告和网络设置')
 
@@ -192,6 +229,7 @@ def send_report(c,r):
 
 def run(c,once=False):
     d=date_str();n=now()
+    print(f'启动：{n.isoformat()}，单轮模式={once}',flush=True)
     if n.weekday()>=5:return
     if (n.hour,n.minute)<(15,0):raise SystemExit('北京时间尚未收盘')
     deadline=n.replace(hour=17,minute=10,second=0,microsecond=0)
