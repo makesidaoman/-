@@ -78,10 +78,14 @@ def research(path):
     dates=con.execute("select distinct "+dc+" as d from "+table+" where "+dc+" >= DATE '2014-01-01' order by d").fetchall()
     cal=pd.DatetimeIndex([d[0] for d in dates if d[0] is not None])
     if len(cal)<2500 or cal[-1]<pd.Timestamp("2026-09-24"):raise RuntimeError("Snapshot date range unexpected")
-    rawcodes=con.execute("select distinct "+cc+" from "+table).fetchall()
-    codes=[(r[0],stock_code(r[0])) for r in rawcodes if stock_code(r[0])]
-    if not 4000<=len(codes)<=6500 or len({v for _,v in codes})!=len(codes):raise RuntimeError("Stock universe ambiguous: "+str(len(codes)))
+    # bars.security_id is a surrogate key: resolve via the snapshot security master.
+    if key!=("main","bars"):raise RuntimeError("Expected the documented snapshot bars table")
+    master=con.execute("select security_id,baostock_code,list_date,delist_date from security_master").fetchall()
+    codes=[(r[0],stock_code(r[1])) for r in master if stock_code(r[1])]
+    if not 4000<=len(codes)<=6500 or len({v for v,_ in codes})!=len(codes):raise RuntimeError("Stock universe ambiguous: "+str(len(codes)))
     code_map=dict(codes);codes=list(code_map)
+    delisted={r[0]:str(r[3])[:10] for r in master if r[3] is not None}
+    print("SECURITY_MASTER",len(codes),"delist-date records",sum(k in delisted for k in codes),flush=True)
     # A separate status table is used only when a full dated ST field and unique keys exist.
     sttable=None; stspec=None
     if not p["st"]:
@@ -149,14 +153,14 @@ def research(path):
                 for i in crossings:
                     if cal[i]<START or i-last<60:continue
                     last=i
-                    e={"group":group,"code":code,"date":str(cal[i].date()),"year":int(cal[i].year),"drop":safe(drop[i]),"st":stflags[i]}
+                    e={"group":group,"code":code,"date":str(cal[i].date()),"year":int(cal[i].year),"drop":safe(drop[i]),"st":stflags[i],"delist_date":delisted.get(raw)}
                     for h in H:
                         end=i+h
                         e[f"mature{h}"]=end<len(cal)
                         e[f"ret{h}"]=None;e[f"max{h}"]=None;e[f"min{h}"]=None;e[f"dd{h}"]=None
                         if end>=len(cal):e[f"status{h}"]="right_censored";continue
                         if prefix[end+1]-prefix[i+1]>0 or not trade[end]:
-                            e[f"status{h}"]="missing_or_not_traded";continue
+                            e[f"status{h}"]="delisted_within_horizon" if delisted.get(raw) and delisted[raw]<=str(cal[end].date()) else "missing_or_not_traded";continue
                         path=np.exp(level[i:end+1]-level[i])
                         if not np.isfinite(path).all():e[f"status{h}"]="missing_or_not_traded";continue
                         e[f"ret{h}"]=safe(path[-1]-1)
@@ -175,7 +179,7 @@ def research(path):
         mature=int(g[f"mature{h}"].sum());n=len(v);win=int((v>0).sum())
         unknown=mature-n
         maxr=g[f"max{h}"].dropna()
-        return dict(events=len(g),mature=mature,observed=n,missing=unknown,right_censored=len(g)-mature,
+        return dict(events=len(g),mature=mature,observed=n,missing=unknown,right_censored=len(g)-mature,delisted_within_horizon=int((g[f"status{h}"]=="delisted_within_horizon").sum()),
                     win_rate=safe(win/n) if n else None,win_lower=safe(win/mature) if mature else None,
                     win_upper=safe((win+unknown)/mature) if mature else None,
                     mean=safe(v.mean()),median=safe(v.median()),close_ge10=safe((v>=.10).mean()) if n else None,
@@ -195,7 +199,7 @@ def research(path):
         years.append(dict(year=int(y),**stats(g,20)))
     pd.DataFrame(rows).to_csv(OUT/"summary.csv",index=False)
     pd.DataFrame(years).to_csv(OUT/"annual.csv",index=False)
-    meta=dict(source="noblechang/a-share-data FREE_DATA_v0 (third-party snapshot)",table=".".join(key),source_rows=n if False else options and max(options,key=lambda a:a[0])[0],
+    meta=dict(source="noblechang/a-share-data FREE_DATA_v0 (third-party snapshot)",table=".".join(key),source_rows=max(options,key=lambda a:a[0])[0],
               stock_universe=len(codes),stocks_processed=stocks_used,bad_stocks=bad,no_signal_stocks=stocks_no_signal,
               start=str(START.date()),last_session=str(cal[-1].date()),price_method="adjusted close ratio" if p["adj"] else "daily close/previous reference close chained returns; exchange reference adjustment, not independently verified qfq",
               historical_st=bool(p["st"] or sttable),scope="Shanghai/Shenzhen only; provider includes delisted, completeness not independently verified",
