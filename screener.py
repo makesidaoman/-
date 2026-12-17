@@ -2,7 +2,7 @@
 import argparse, json, os, re, time, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import pandas as pd
 import requests
@@ -71,6 +71,7 @@ def calendar(api,d):
     x=api.call(['calendar_trade_date_hist_sina','tool_trade_date_hist_sina'])
     dates=set(pd.to_datetime(x['trade_date'],errors='raise').dt.strftime('%Y%m%d'))
     if not dates or d>max(dates):raise Unready('交易日历未覆盖今日')
+    api.previous_session=max((x for x in dates if x<d),default='')
     return d in dates
 
 def universe(api):
@@ -95,11 +96,13 @@ def valid_quote(r):
 
 def normalized_hist(x,d):
     x=x.rename(columns={'日期':'date','收盘':'close','最高':'high','最低':'low','成交量':'volume','涨跌幅':'pct','涨跌幅(%)':'pct'}).copy()
+    if 'volume' not in x and 'amount' in x: x=x.rename(columns={'amount':'volume'})
+    if x.columns.duplicated().any():raise Unready('日线字段重复')
     x['date']=pd.to_datetime(x.date,errors='raise').dt.strftime('%Y%m%d')
     if x.date.duplicated().any():raise Unready('日线重复日期')
     for k in ('close','high','low','volume'):x[k]=pd.to_numeric(x[k],errors='coerce')
     x=x[(x.date<=d)&(x.volume>0)].sort_values('date')
-    if x.empty or x.iloc[-1].date!=d:raise Unready('今日有效日K尚未发布')
+    if x.empty:raise Unready('没有有效历史日线')
     if x[['close','low','high']].isna().any().any():raise Unready('日线价格缺失')
     return x
 
@@ -114,23 +117,69 @@ def histories(api,code,d,start,adjust,source):
 def same_prices(a,b):
     return all(number(a[k])==number(b[k]) for k in ('close','low','high'))
 
+def parse_tx_quotes(text,d,requested):
+    rows=[]
+    for m in re.finditer(r'v_([a-z]{2}\d{6})="([^"]*)"',text):
+        symbol=m.group(1); f=m.group(2).split('~')
+        if symbol not in requested or len(f)<35 or f[2]!=symbol[2:]:continue
+        stamp=f[30]
+        if not re.fullmatch(r'\d{14}',stamp) or stamp[:8]!=d or stamp[8:12]<'1500':continue
+        try:
+            r=dict(code=f[2],name=f[1],close=number(f[3]),prev=number(f[4]),vol=number(f[6]),pct=number(f[32]),high=number(f[33]),low=number(f[34]),stamp=stamp)
+            if r['prev']<=0 or r['vol']<=0 or not (0<r['low']<=r['close']<=r['high']):continue
+            calc=((r['close']/r['prev']-1)*100).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
+            if abs(calc-r['pct'])>Decimal('.01'):continue
+            rows.append(r)
+        except (ValueError,ArithmeticError):continue
+    return rows
+
+def dated_quotes(codes,d):
+    symbols=[market(code)+code for code in sorted(codes)]
+    chunks=[symbols[i:i+80] for i in range(0,len(symbols),80)]
+    result=[];errors=[]
+    for i,chunk in enumerate(chunks,1):
+        try:
+            resp=requests.get('https://qt.gtimg.cn/q='+','.join(chunk),headers={'Referer':'https://finance.qq.com/','User-Agent':'Mozilla/5.0'},timeout=(6,10))
+            if resp.status_code==429 or resp.status_code==403:
+                errors.append('腾讯详细行情限流或拒绝访问，停止该接口');break
+            resp.raise_for_status()
+            result.extend(parse_tx_quotes(resp.content.decode('gb18030',errors='replace'),d,set(chunk)))
+        except Exception as e:
+            errors.append(f'腾讯详细行情第{i}批：{type(e).__name__}: {e}')
+            if len(errors)>=3:break
+        if i%10==0:print(f'带日期收盘行情：{i}/{len(chunks)}批，{len(result)}只',flush=True)
+        time.sleep(.35)
+    if not result:raise Unready('腾讯带日期行情未取得；'+'；'.join(errors[:3]))
+    x=pd.DataFrame(result)
+    if x.code.duplicated().any():raise Unready('腾讯详细行情有重复代码')
+    return x.set_index('code'),errors
+
+def checked_history(raw,q,r,d,previous):
+    # The quote must already be dated and independently parsed, with verified percentage.
+    rr=raw.iloc[-1];qq=q.iloc[-1]
+    if rr.date==d and not same_prices(rr,r):raise Unready('今日不复权日线与收盘快照不同')
+    if qq.date==d:
+        if not same_prices(qq,r):raise Unready('前复权今日价格与收盘快照不同')
+        common=raw[raw.date<d].date.tail(249).tolist()
+        if common!=q[q.date<d].date.tail(249).tolist():raise Unready('前复权和原始日线交易日期不同')
+        if len(common)<249 or common[-1]!=previous:raise Unready('历史有效日线不足或上一交易日缺失')
+        return qualify(q.close.tolist(),r.low,r.high), 'dated-kline'
+    # Only append when prior session and anchor agree; ex-rights or basis ambiguity means skip.
+    rawprev=raw[raw.date<d]
+    if rawprev.empty or rr.date not in (d,previous) or qq.date!=previous:raise Unready('历史日线未覆盖上一交易日')
+    if rawprev.iloc[-1].date!=previous:raise Unready('原始历史未覆盖上一交易日')
+    if not same_prices(rawprev.iloc[-1],qq) or number(qq.close)!=number(r.prev):raise Unready('昨收基准变化，可能除权除息，禁止拼接')
+    if len(q)<249 or list(rawprev.date.tail(249))!=list(q.date.tail(249)):raise Unready('有效历史不足或复权日线日期不一致')
+    return qualify(q.close.tolist()+[r.close],r.low,r.high), 'close-append'
+
 def verify_candidate(api,code,d,start,r,agreement=False):
     errors=[]
-    for source in ('em','sina','tx'):
+    for source in ('tx','sina'):
         try:
-            raw=histories(api,code,d,start,'',source); last=raw.iloc[-1]
-            if not same_prices(last,r):raise Unready('快照和当日不复权日线价格不同')
-            if 'pct' in raw.columns and pd.notna(last['pct']):
-                pct=number(last['pct'])
-                if pct!=number(r.pct):raise Unready('快照与日线涨幅不同')
-            elif agreement:pct=number(r.pct)
-            else:raise Unready('备用日线无涨幅字段，缺乏双快照验证')
+            raw=histories(api,code,d,start,'',source)
             q=histories(api,code,d,start,'qfq',source)
-            if not same_prices(q.iloc[-1],last):raise Unready('前复权今日价格与原价不一致')
-            if len(q)<250:raise Unready('有效日线不足250根，无法计算MA250')
-            if list(q.date.tail(250))!=list(raw.date.tail(250)):raise Unready('复权与原始日线日期不一致')
-            hit,mas=qualify(q.close.tolist(),q.iloc[-1].low,q.iloc[-1].high)
-            return hit,mas,pct,source
+            (hit,mas),mode=checked_history(raw,q,r,d,api.previous_session)
+            return hit,mas,number(r.pct),source+'/'+mode
         except Exception as e:errors.append(f'{source}: {type(e).__name__}: {e}')
     raise Unready('；'.join(errors))
 
@@ -138,43 +187,38 @@ def scan(api,d,c):
     print(f'[{now().isoformat()}] 核验交易日历',flush=True)
     if not calendar(api,d):return {'status':'holiday','date':d}
     print('开始读取股票名录',flush=True)
-    errors=[]; names={}; universe_ok=True
-    try:names=universe(api)
-    except Exception as e:universe_ok=False;errors.append('股票名录：'+str(e))
+    errors=[]; names={}; universe_ok=False
+    # Do not request the known rate-limited Eastmoney endpoints. Discover tickers via Sina/Tencent.
     snapshots={}
-    sources=[('em',['stock_zh_a_spot_em']),('sina',['stock_zh_a_spot_sina','stock_zh_a_spot']),('tx',['stock_zh_a_spot_tx'])]
-    def get_spot(source,fns):
-        print(f'开始 {source} 快照',flush=True)
-        x=spot_normalize(api.call(fns))
-        if len(x)<1000:raise Unready('快照行数过少')
-        return x
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        tasks={pool.submit(get_spot,source,fns):source for source,fns in sources}
+    sources=[('sina',['stock_zh_a_spot_sina','stock_zh_a_spot']),('tx',['stock_zh_a_spot_tx'])]
+    def get_list(source,fns):
+        print(f'开始 {source} 股票名录',flush=True)
+        x=api.call(fns).rename(columns={'代码':'code','名称':'name','symbol':'code'}).copy()
+        x['code']=x.code.map(code6);x=x[x.code.map(market).ne('')]
+        if len(x)<1000 or x.code.duplicated().any():raise Unready('股票名录覆盖或重复异常')
+        return x.set_index('code').name.to_dict()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks={pool.submit(get_list,source,fns):source for source,fns in sources}
         for task in as_completed(tasks):
             source=tasks[task]
             try:
-                x=task.result(); snapshots[source]=x
-                print(f'{source}快照: {len(x)}条',flush=True)
-            except Exception as e:errors.append(f'{source}快照：{type(e).__name__}: {e}');print(errors[-1],flush=True)
-    snapshots={s:snapshots[s] for s,_ in sources if s in snapshots}
+                snapshots[source]=task.result()
+                print(f'{source}股票名录 {len(snapshots[source])}只',flush=True)
+            except Exception as e:errors.append(f'{source}名录：{type(e).__name__}: {e}')
     if not snapshots:raise Unready('；'.join(errors))
-    codes=set(names).union(*(set(x.index) for x in snapshots.values()))
+    codes=set().union(*(set(x) for x in snapshots.values()))
+    # Two agreeing listings are not an official universe verification.
+    print(f'股票名录并集 {len(codes)}只；开始获取带日期的收盘快照',flush=True)
+    dated,quote_errors=dated_quotes(codes,d);errors.extend(quote_errors)
     missing=[];unverified={};candidates={};covered=0;st=0;inactive=0;disagreements=[]
     for code in sorted(codes):
-        quotes=[(s,x.loc[code]) for s,x in snapshots.items() if code in x.index]
-        ns=[str(r['name']) for s,r in quotes if pd.notna(r['name'])]+([str(names[code])] if code in names else [])
+        ns=[x[code] for x in snapshots.values() if code in x]
+        if code in dated.index:ns.append(str(dated.loc[code]['name']))
         if any(risk(n) for n in ns):st+=1;continue
-        if not ns:missing.append(code);continue
-        valid=[(s,r) for s,r in quotes if valid_quote(r)]
-        if not valid:
-            missing.append(code);inactive+=1;continue
-        covered+=1
-        elig=[(s,r) for s,r in valid if pct_ok(r.pct)]
-        if not elig:continue
-        s,r=elig[0]
-        agree=sum(same_prices(r,a) and number(r.pct)==number(a.pct) for _,a in valid)>=2
-        if len(valid)>1 and not all(same_prices(r,a) and number(r.pct)==number(a.pct) for _,a in valid):disagreements.append(code)
-        candidates[code]=(r,agree,ns[0])
+        if code not in dated.index:missing.append(code);continue
+        r=dated.loc[code];covered+=1
+        if pct_ok(r.pct):candidates[code]=(r,True,str(r['name']))
+    print(f'带日期行情核验：{covered}只，待核验候选 {len(candidates)}只',flush=True)
     start=(datetime.strptime(d,'%Y%m%d')-timedelta(days=1095)).strftime('%Y%m%d')
     rows=[];checked=0
     print(f'待核验候选: {len(candidates)}',flush=True)
@@ -183,7 +227,7 @@ def scan(api,d,c):
         rows.sort(key=lambda r:-r['涨幅%'])
         unresolved={**{k:'尚未完成核验' for k in sorted(pending)},**unverified}
         status='partial' if missing or unresolved or not universe_ok or disagreements or len(snapshots)<2 else 'provisional'
-        return dict(status=status,date=d,source='AKShare '+','.join(snapshots)+'（快照逐股日期未提供）',eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unresolved,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive)
+        return dict(status=status,date=d,source='腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 '+','.join(snapshots),eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unresolved,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive)
     save(report())
     with ThreadPoolExecutor(max_workers=4) as pool:
         tasks={pool.submit(verify_candidate,api,code,d,start,r,agree):code for code,(r,agree,name) in candidates.items()}
@@ -192,7 +236,9 @@ def scan(api,d,c):
             try:
                 hit,mas,pct,source=task.result();checked+=1
                 if hit and pct_ok(pct):rows.append({'代码':code+'.'+market(code).upper(),'名称':name,'涨幅%':float(pct),'收盘':float(r.close),'最低':float(r.low),'最高':float(r.high),'MA60':str(mas[0]),'MA120':str(mas[1]),'MA250':str(mas[2]),'均线来源':source})
-            except Exception as e:unverified[code]=str(e)
+            except Exception as e:
+                unverified[code]=str(e)
+                if len(unverified)<=5:print(f'{code}核验失败：{e}',flush=True)
             if i%5==0 or i==len(tasks):
                 print(f'候选核验进度 {i}/{len(tasks)}，符合 {len(rows)}，失败 {len(unverified)}',flush=True)
                 save(report())
@@ -251,7 +297,7 @@ def run(c,once=False):
             if last is None:last={'status':'failed','date':d,'error':f'{type(e).__name__}: {e}'}
         if once or now()>=deadline or date_str()!=d:
             if last!=last_sent:send_report(c,last)
-            return 1 if last['status']=='failed' else 0
+            return 1 if last['status']=='failed' or (last.get('candidates',0)>0 and last.get('checked',0)==0) else 0
         time.sleep(min(300,max(1,(deadline-now()).total_seconds())))
 
 def main():
