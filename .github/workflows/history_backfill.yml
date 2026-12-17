@@ -1,0 +1,47 @@
+name: A-share history background download
+on:
+  workflow_dispatch:
+    inputs:
+      max_stocks:
+        description: "Maximum new stocks (start with 60 to test; up to 1500)"
+        required: true
+        default: "60"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: quant-history-private-drive
+  cancel-in-progress: false
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install "akshare==1.20.81" pandas numpy pyarrow
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+      - name: Authorize private Drive and backfill
+        env:
+          DRIVE_CONFIG: ${{ secrets.QUANT_RCLONE_CONFIG }}
+          MAX_STOCKS: ${{ inputs.max_stocks }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$DRIVE_CONFIG" ]; then
+            echo "Missing QUANT_RCLONE_CONFIG secret; no data requested."
+            exit 1
+          fi
+          umask 077
+          export RCLONE_CONFIG="$(mktemp)"
+          trap 'rm -f "$RCLONE_CONFIG"' EXIT
+          printf '%s' "$DRIVE_CONFIG" > "$RCLONE_CONFIG"
+          unset DRIVE_CONFIG
+          python -u quant_history_backfill.py
