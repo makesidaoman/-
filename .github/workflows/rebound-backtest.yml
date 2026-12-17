@@ -1,0 +1,35 @@
+name: Oversold rebound research
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - rebound_backtest.py
+permissions:
+  contents: read
+concurrency:
+  group: rebound-research
+  cancel-in-progress: true
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install research dependencies
+        run: pip install duckdb pandas numpy
+      - name: Fetch documented public historical snapshot
+        run: |
+          mkdir -p rebound_results
+          curl --fail --location --retry 2 --connect-timeout 20 --max-time 720 --output /tmp/ashare_pit.duckdb https://github.com/noblechang/a-share-data/releases/download/FREE_DATA_v0/ashare_pit.duckdb
+          echo '95601e2f1f5b62595a80e735a52da3a64c7446ebe7f8c984e3394b96f90e4778  /tmp/ashare_pit.duckdb' | sha256sum -c -
+      - name: Run historical research
+        run: python -u rebound_backtest.py /tmp/ashare_pit.duckdb
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oversold-rebound-research
+          path: rebound_results/
+          if-no-files-found: ignore
