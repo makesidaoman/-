@@ -68,7 +68,7 @@ def market(code):
     if code.startswith(('43','44','83','87','88','92')):return 'bj'
     return ''
 def calendar(api,d):
-    x=api.call(['tool_trade_date_hist_sina'])
+    x=api.call(['calendar_trade_date_hist_sina','tool_trade_date_hist_sina'])
     dates=set(pd.to_datetime(x['trade_date'],errors='raise').dt.strftime('%Y%m%d'))
     if not dates or d>max(dates):raise Unready('交易日历未覆盖今日')
     return d in dates
@@ -82,8 +82,9 @@ def universe(api):
     return x.set_index('code').name.to_dict()
 
 def spot_normalize(x):
-    x=x.rename(columns={'代码':'code','名称':'name','最新价':'close','涨跌幅':'pct','最高':'high','最低':'low','成交量':'vol','涨跌幅(%)':'pct'}).copy()
+    x=x.rename(columns={'symbol':'code','trade':'close','pricechange':'change','changepercent':'pct','volume':'vol','代码':'code','名称':'name','最新价':'close','涨跌幅':'pct','最高':'high','最低':'low','成交量':'vol','涨跌幅(%)':'pct'}).copy()
     x['code']=x.code.map(code6); x=x[x.code.map(market).ne('')]
+    print('快照字段：'+','.join(map(str,x.columns)),flush=True)
     if x.code.duplicated().any():raise Unready('快照重复代码')
     for col in ('close','pct','high','low','vol'):
         x[col]=pd.to_numeric(x[col],errors='coerce')
