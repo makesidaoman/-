@@ -1,7 +1,7 @@
 name: A-share screener
 on:
   schedule:
-    - cron: '10 7 * * 1-5'
+    - cron: '2 7 * * 1-5'
   workflow_dispatch:
   push:
     paths:
@@ -10,11 +10,11 @@ permissions:
   contents: read
 concurrency:
   group: ashare-close
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 18
     env:
       BARK_KEY: ${{ secrets.BARK_KEY }}
     steps:
@@ -22,8 +22,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install akshare pandas requests
-      - run: python screener.py
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Scan current trading day
+        timeout-minutes: 12
+        run: python -u screener.py --once
       - uses: actions/upload-artifact@v4
         if: always()
         with:
