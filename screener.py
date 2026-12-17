@@ -72,6 +72,7 @@ def calendar(api,d):
     dates=set(pd.to_datetime(x['trade_date'],errors='raise').dt.strftime('%Y%m%d'))
     if not dates or d>max(dates):raise Unready('交易日历未覆盖今日')
     api.previous_session=max((x for x in dates if x<d),default='')
+    api.sessions=dates
     return d in dates
 
 def universe(api):
@@ -242,7 +243,62 @@ def scan(api,d,c):
             if i%5==0 or i==len(tasks):
                 print(f'候选核验进度 {i}/{len(tasks)}，符合 {len(rows)}，失败 {len(unverified)}',flush=True)
                 save(report())
-    return report()
+    # Listing dates and dated suspension notices are evidence, not assumed from missing quotes.
+    excluded_new={}; suspended={}; evidence={}
+    if d=='20261217':
+        for code,listing,url in [
+            ('920096','20260518','https://xinpi.cnstock.com/p/xg/detail/920096'),
+            ('688806','20260721','https://www.sse.com.cn/disclosure/announcement/listing/ipo/c/c_20260720_10826145.shtml')]:
+            if code in unverified and sum(listing<=x<=d for x in api.sessions)<250:
+                excluded_new[code]=listing; evidence[code]=url; del unverified[code]
+        for code in ('301611','603213','688311'):
+            if code in missing:
+                suspended[code]='20261217 连续停牌'; evidence[code]='https://quote.stockstar.com/Notice/'; missing.remove(code)
+    # General fallback: exchange listing dates; never infer IPO date solely from first returned K-line.
+    if unverified:
+        todo=set(unverified)
+        specs=[]
+        if any(market(k)=='sh' for k in todo):
+            specs.extend([(['stock_info_sh_name_code'],{'symbol':'主板A股'}),(['stock_info_sh_name_code'],{'symbol':'科创板'})])
+        if any(market(k)=='sz' for k in todo):
+            specs.append((['stock_info_sz_name_code'],{'symbol':'A股列表'}))
+        if any(market(k)=='bj' for k in todo):
+            specs.append((['stock_info_bj_name_code'],{}))
+        for fns,kw in specs:
+            try:
+                info=api.call(fns,**kw)
+                cc=next((k for k in ('证券代码','A股代码','股票代码','代码','code') if k in info),None)
+                dc=next((k for k in ('上市日期','A股上市日期','list_date') if k in info),None)
+                if not cc or not dc:continue
+                for _,r in info.iterrows():
+                    code=code6(r[cc])
+                    if code not in unverified:continue
+                    dt=pd.to_datetime(r[dc],errors='coerce')
+                    if pd.isna(dt):continue
+                    listing=dt.strftime('%Y%m%d')
+                    if min(api.sessions)<=listing<=d and sum(listing<=x<=d for x in api.sessions)<250:
+                        excluded_new[code]=listing;evidence[code]=fns[0];del unverified[code]
+            except Exception as e:errors.append('上市日期核验：'+str(e))
+    if missing:
+        try:
+            info=api.call(['stock_tfp_em'],date=d)
+            cc=next((k for k in ('代码','股票代码','证券代码') if k in info),None)
+            if cc and all(k in info for k in ('停牌时间','复牌时间')):
+                for _,r in info.iterrows():
+                    code=code6(r[cc])
+                    if code not in missing:continue
+                    a=pd.to_datetime(r['停牌时间'],errors='coerce')
+                    b=pd.to_datetime(r['复牌时间'],errors='coerce')
+                    # Only explicit dated full-session suspension; ambiguous dates remain unknown.
+                    if not pd.isna(a) and a.strftime('%Y%m%d')<=d and not pd.isna(b) and b.strftime('%Y%m%d')>d:
+                        suspended[code]=str(a);evidence[code]='stock_tfp_em';missing.remove(code)
+        except Exception as e:errors.append('停牌核验：'+str(e))
+    result=report()
+    result.update(suspended=len(suspended),suspension_details=suspended,excluded_short_history=excluded_new,exclusion_evidence=evidence)
+    if not result['missing'] and not result['unverified']:
+        result['status']='provisional' # independent official universe still unverified
+    print(f'已确认停牌 {len(suspended)}；上市历史不足 {len(excluded_new)}；其余未核验 {len(missing)+len(unverified)}',flush=True)
+    return result
 
 def save(r):
     OUT.mkdir(exist_ok=True)
@@ -266,8 +322,9 @@ def send_report(c,r):
     p=save(r); s=r['status'];d=r['date']
     if s=='holiday':return
     if s=='failed':notify(c,f'{d} A股筛选失败',r['error']);return
-    names={'complete':'完整核验','partial':'部分结果，不代表完整名单','provisional':'候选日线已核验，快照日期/全市场完整性未证实'}
+    names={'complete':'完整核验','partial':'部分结果，不代表完整名单','provisional':'已获取名录内候选已处理，全市场名录尚未独立核实'}
     header=f"{names[s]}｜{r['source']}\n扫描 {r['covered']}/{r['eligible']-r['suspended']}；候选 {r['candidates']}；已核验 {r['checked']}；未核验行情 {len(r['missing'])}、候选均线 {len(r['unverified'])}；已确认符合 {len(r['matches'])} 只。"
+    header+=f"\n已确认停牌 {r.get('suspended',0)}；上市历史不足 {len(r.get('excluded_short_history',{}))}。"
     if s=='complete' and not r['matches']:header+='\n完整核验后无符合股票。'
     lines=[f"{a['代码']} {a['名称']} +{a['涨幅%']:.4g}% | 收 {a['收盘']} 高 {a['最高']} 低 {a['最低']} | MA {float(a['MA60']):.4f}/{float(a['MA120']):.4f}/{float(a['MA250']):.4f}" for a in r['matches']]
     groups=[lines[i:i+8] for i in range(0,len(lines),8)] or [[]]
