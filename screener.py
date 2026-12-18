@@ -302,10 +302,16 @@ def scan(api,d,c):
 
 def save(r):
     OUT.mkdir(exist_ok=True)
-    p=OUT/f"{r['date']}.json";p.write_text(json.dumps(r,ensure_ascii=False,indent=2),encoding='utf-8')
+    p=OUT/f"{r['date']}.json"
+    tmp=p.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(r,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(p)
     if 'matches' in r:
         columns=['代码','名称','涨幅%','收盘','最低','最高','MA60','MA120','MA250','均线来源']
-        pd.DataFrame(r['matches'],columns=columns).to_csv(OUT/f"{r['date']}.csv",index=False,encoding='utf-8-sig')
+        csv=OUT/f"{r['date']}.csv"
+        tmp_csv=csv.with_suffix('.csv.tmp')
+        pd.DataFrame(r['matches'],columns=columns).to_csv(tmp_csv,index=False,encoding='utf-8-sig')
+        tmp_csv.replace(csv)
     return p
 
 def notify(c,title,body):
@@ -320,6 +326,9 @@ def notify(c,title,body):
 
 def send_report(c,r):
     p=save(r); s=r['status'];d=r['date']
+    # Preserve exact, machine-readable daily report in Actions logs as well.
+    # Keep the artifact authoritative; this also works when zip download is unavailable.
+    print('ASHARE_REPORT_JSON='+json.dumps(r,ensure_ascii=False,separators=(',',':')),flush=True)
     if s=='holiday':return
     if s=='failed':notify(c,f'{d} A股筛选失败',r['error']);return
     names={'complete':'完整核验','partial':'部分结果，不代表完整名单','provisional':'已获取名录内候选已处理，全市场名录尚未独立核实'}
