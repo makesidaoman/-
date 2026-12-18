@@ -2,15 +2,18 @@ name: A-share screener
 on:
   schedule:
     - cron: '2 7 * * 1-5'
+    - cron: '18 7 * * 1-5' # backup if the main timer is delayed/dropped
+    - cron: '43 7 * * 1-5' # final recovery check
   workflow_dispatch:
   push:
     paths:
       - screener.py
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ashare-close
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -18,19 +21,59 @@ jobs:
     env:
       BARK_KEY: ${{ secrets.BARK_KEY }}
     steps:
+      - name: Check whether today's after-close report already exists
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import datetime, json, os, urllib.parse, urllib.request
+          run = True
+          if os.environ['GITHUB_EVENT_NAME'] == 'schedule':
+              today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date()
+              close = datetime.datetime.combine(today, datetime.time(7), tzinfo=datetime.timezone.utc)
+              since = close.isoformat().replace('+00:00', 'Z')
+              base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+              headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                         'Accept': 'application/vnd.github+json'}
+              def get(path):
+                  with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=12) as r:
+                      return json.load(r)
+              try:
+                  query = urllib.parse.urlencode({'branch':'main','status':'success','created':'>='+since,'per_page':100})
+                  for old in get('/actions/workflows/screener.yml/runs?' + query)['workflow_runs']:
+                      if str(old['id']) == os.environ['GITHUB_RUN_ID']:
+                          continue
+                      if old.get('run_started_at', '') < since:
+                          continue
+                      artifacts = get('/actions/runs/' + str(old['id']) + '/artifacts')['artifacts']
+                      if any(a['name']=='ashare-results' and not a['expired'] and a['size_in_bytes']>0 for a in artifacts):
+                          run = False
+                          print('Same-day successful after-close artifact already exists in run', old['id'])
+                          break
+              except Exception as e:
+                  print('Artifact check unavailable; run the scan safely:', type(e).__name__)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('run=' + str(run).lower() + '\n')
+          PY
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.run == 'true'
         with:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
+        if: steps.guard.outputs.run == 'true'
       - name: Scan current trading day
+        if: steps.guard.outputs.run == 'true'
         timeout-minutes: 12
         run: python -u screener.py --once
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.guard.outputs.run == 'true'
         with:
           name: ashare-results
           path: results/
-          if-no-files-found: ignore
+          if-no-files-found: ignore # holidays intentionally have no report
