@@ -6,8 +6,10 @@ on:
     - cron: '43 7 * * 1-5' # final recovery check
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - screener.py
+      - .github/screener-request.txt
 permissions:
   contents: read
   actions: read
@@ -30,8 +32,21 @@ jobs:
           python - <<'PY'
           import datetime, json, os, urllib.parse, urllib.request
           run = True
-          if os.environ['GITHUB_EVENT_NAME'] == 'schedule':
-              today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date()
+          event = os.environ['GITHUB_EVENT_NAME']
+          now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+          today = now.date()
+          request = False
+          if event == 'push':
+              with open(os.environ['GITHUB_EVENT_PATH']) as fp:
+                  head = json.load(fp).get('head_commit') or {}
+              paths = set(head.get('added', [])) | set(head.get('modified', []))
+              request = ('.github/screener-request.txt' in paths or
+                         head.get('message', '').startswith('Request close scan ')) and 'screener.py' not in paths
+              print('Dated close scan request:', request)
+              if request and (now.weekday() >= 5 or now.hour < 15):
+                  print('Outside the weekday after-close window. Skipping request.')
+                  run = False
+          if run and (event == 'schedule' or request):
               close = datetime.datetime.combine(today, datetime.time(7), tzinfo=datetime.timezone.utc)
               since = close.isoformat().replace('+00:00', 'Z')
               base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
@@ -40,6 +55,13 @@ jobs:
               def get(path):
                   with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=12) as r:
                       return json.load(r)
+              if request:
+                  import base64
+                  marker = get('/contents/.github/screener-request.txt?ref=' + os.environ['GITHUB_SHA'])
+                  day = base64.b64decode(marker['content']).decode('ascii').strip()
+                  if day != today.strftime('%Y%m%d'):
+                      print('Ignoring outdated recovery request.')
+                      run = False
               try:
                   query = urllib.parse.urlencode({'branch':'main','status':'success','created':'>='+since,'per_page':100})
                   for old in get('/actions/workflows/screener.yml/runs?' + query)['workflow_runs']:
@@ -75,5 +97,7 @@ jobs:
         if: always() && steps.guard.outputs.run == 'true'
         with:
           name: ashare-results
-          path: results/
+          path: |
+            results/*.json
+            results/*.csv
           if-no-files-found: ignore # holidays intentionally have no report
