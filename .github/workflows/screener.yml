@@ -9,6 +9,8 @@ on:
     branches: [main]
     paths:
       - screener.py
+      - .github/workflows/screener.yml
+      - screener_health.py
       - .github/screener-request.txt
 permissions:
   contents: read
@@ -19,9 +21,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-    env:
-      BARK_KEY: ${{ secrets.BARK_KEY }}
+    timeout-minutes: 35
     steps:
       - name: Check whether today's after-close report already exists
         id: guard
@@ -43,10 +43,10 @@ jobs:
               request = ('.github/screener-request.txt' in paths or
                          head.get('message', '').startswith('Request close scan ')) and 'screener.py' not in paths
               print('Dated close scan request:', request)
-              if request and (now.weekday() >= 5 or now.hour < 15):
+              if now.weekday() >= 5 or now.hour < 15:
                   print('Outside the weekday after-close window. Skipping request.')
                   run = False
-          if run and (event == 'schedule' or request):
+          if run and event in ('schedule', 'push'):
               close = datetime.datetime.combine(today, datetime.time(7), tzinfo=datetime.timezone.utc)
               since = close.isoformat().replace('+00:00', 'Z')
               base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
@@ -87,16 +87,23 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements.txt
-      - run: pip install -r requirements.txt
+      - run: python -m pip install --retries 3 --timeout 30 -r requirements.txt
         if: steps.guard.outputs.run == 'true'
       - name: Scan current trading day
         if: steps.guard.outputs.run == 'true'
-        timeout-minutes: 12
+        timeout-minutes: 27
+        env:
+          BARK_KEY: ${{ secrets.BARK_KEY }}
         run: python -u screener.py --once
+      - name: Validate dated report and scan coverage
+        if: steps.guard.outputs.run == 'true'
+        timeout-minutes: 2
+        run: python -u screener_health.py
       - uses: actions/upload-artifact@v4
         if: always() && steps.guard.outputs.run == 'true'
         with:
           name: ashare-results
+          overwrite: true
           path: |
             results/*.json
             results/*.csv
