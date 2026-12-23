@@ -36,5 +36,49 @@
     "suspension_details": {},
     "excluded_short_history": {},
     "exclusion_evidence": {}
+  },
+  "external_verification": {
+    "date": "20261223",
+    "suspended": {
+      "301611": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      },
+      "603213": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      },
+      "605300": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      },
+      "688311": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      },
+      "000656": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      },
+      "002382": {
+        "source": "https://www.zhunshangshi.com/tfp/?d=20261223",
+        "full_session": true
+      }
+    },
+    "short_history": {
+      "301669": {
+        "listing": "20260609",
+        "sessions_upper_bound": 135,
+        "source": "https://disc.static.szse.cn/download/disc/disk03/finalpage/2026-06-08/bc19b274-bdef-47a8-8c0a-2a1e083f0ab1.PDF"
+      },
+      "001369": {
+        "listing": "20251230",
+        "sessions_upper_bound": 238,
+        "source": "https://www.szse.cn/disclosure/notice/company/t20251229_618166.html"
+      }
+    },
+    "calendar_source": "https://www.szse.cn/disclosure/notice/general/t20251222_618087.html",
+    "remaining_unverified_in_discovered_universe": 0,
+    "universe_independently_verified": false
   }
 }
