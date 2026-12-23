@@ -228,7 +228,7 @@ def scan(api,d,c):
         rows.sort(key=lambda r:-r['涨幅%'])
         unresolved={**{k:'尚未完成核验' for k in sorted(pending)},**unverified}
         status='partial' if missing or unresolved or not universe_ok or disagreements or len(snapshots)<2 else 'provisional'
-        return dict(status=status,date=d,source='腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 '+','.join(snapshots),eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unresolved,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive)
+        return dict(status=status,date=d,source='腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 '+','.join(snapshots),eligible=len(codes)-st,excluded_st=st,suspended=0,covered=covered,missing=missing,candidates=len(candidates),checked=checked,unverified=unresolved,matches=rows,source_errors=errors,disagreements=disagreements,universe_ok=universe_ok,inactive_unconfirmed=inactive,suspension_details={},excluded_short_history={},exclusion_evidence={},scan_finished=False)
     save(report())
     with ThreadPoolExecutor(max_workers=4) as pool:
         tasks={pool.submit(verify_candidate,api,code,d,start,r,agree):code for code,(r,agree,name) in candidates.items()}
@@ -245,15 +245,14 @@ def scan(api,d,c):
                 save(report())
     # Listing dates and dated suspension notices are evidence, not assumed from missing quotes.
     excluded_new={}; suspended={}; evidence={}
-    if d=='20261217':
-        for code,listing,url in [
-            ('920096','20260518','https://xinpi.cnstock.com/p/xg/detail/920096'),
-            ('688806','20260721','https://www.sse.com.cn/disclosure/announcement/listing/ipo/c/c_20260720_10826145.shtml')]:
-            if code in unverified and sum(listing<=x<=d for x in api.sessions)<250:
-                excluded_new[code]=listing; evidence[code]=url; del unverified[code]
-        for code in ('301611','603213','688311'):
-            if code in missing:
-                suspended[code]='20261217 连续停牌'; evidence[code]='https://quote.stockstar.com/Notice/'; missing.remove(code)
+    # Verified exchange/company announcements can resolve a known IPO date when a live endpoint fails.
+    # Dates come from public disclosure; never infer from a short returned series.
+    known = ROOT / 'verified_listings.json'
+    if known.exists():
+        for code, item in json.loads(known.read_text(encoding='utf-8')).items():
+            listing=item['date']
+            if code in unverified and min(api.sessions)<=listing<=d and sum(listing<=day<=d for day in api.sessions)<250:
+                excluded_new[code]=listing; evidence[code]=item['source']; del unverified[code]
     # General fallback: exchange listing dates; never infer IPO date solely from first returned K-line.
     if unverified:
         todo=set(unverified)
@@ -266,7 +265,10 @@ def scan(api,d,c):
             specs.append((['stock_info_bj_name_code'],{}))
         for fns,kw in specs:
             try:
-                info=api.call(fns,**kw)
+                try: info=api.call(fns,**kw)
+                except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                    time.sleep(1.5)
+                    info=api.call(fns,**kw)
                 cc=next((k for k in ('证券代码','A股代码','股票代码','代码','code') if k in info),None)
                 dc=next((k for k in ('上市日期','A股上市日期','list_date') if k in info),None)
                 if not cc or not dc:continue
@@ -294,7 +296,7 @@ def scan(api,d,c):
                         suspended[code]=str(a);evidence[code]='stock_tfp_em';missing.remove(code)
         except Exception as e:errors.append('停牌核验：'+str(e))
     result=report()
-    result.update(suspended=len(suspended),suspension_details=suspended,excluded_short_history=excluded_new,exclusion_evidence=evidence)
+    result.update(suspended=len(suspended),suspension_details=suspended,excluded_short_history=excluded_new,exclusion_evidence=evidence,scan_finished=True)
     if not result['missing'] and not result['unverified']:
         result['status']='provisional' # independent official universe still unverified
     print(f'已确认停牌 {len(suspended)}；上市历史不足 {len(excluded_new)}；其余未核验 {len(missing)+len(unverified)}',flush=True)
@@ -353,7 +355,7 @@ def run(c,once=False):
     while True:
         try:
             r=scan(api,d,c)
-            if r['status']=='holiday':return 0
+            if r['status']=='holiday':save(r);return 0
             last=r;save(r)
             if r['status']=='provisional':send_report(c,r);return 0
             if r['matches'] and last_sent is None:
