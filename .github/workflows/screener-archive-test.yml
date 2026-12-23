@@ -1,0 +1,51 @@
+name: Closing report archive smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/screener-archive-test.yml
+      - screener_health.py
+permissions:
+  contents: write
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ashare-reports
+          path: published
+      - name: Verify existing historical archive and real write access
+        run: |
+          mkdir -p "$RUNNER_TEMP/incoming" "$RUNNER_TEMP/verified"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          old = json.loads(Path('published/reports/20261223.json').read_text())
+          assert old['date'] == old['report']['date'] == '20261223'
+          Path(os.environ['RUNNER_TEMP'], 'incoming', '20261223.json').write_text(json.dumps(old['report']))
+          PY
+          python src/screener_health.py --day 20261223 --source "$RUNNER_TEMP/incoming" --destination "$RUNNER_TEMP/verified" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          original = json.loads(Path('published/reports/20261223.json').read_text())
+          verified = json.loads(Path(os.environ['RUNNER_TEMP'], 'verified', '20261223.json').read_text())
+          assert verified['report'] == original['report']
+          dest = Path('published/diagnostics/archive-smoke.json')
+          dest.parent.mkdir(exist_ok=True)
+          dest.write_text(json.dumps({'test': 'archive historical fixture only', 'verified': True, 'run_id': os.environ['GITHUB_RUN_ID'], 'source_date': '20261223', 'source_sha': os.environ['GITHUB_SHA']}, indent=2))
+          PY
+          git -C published config user.name 'github-actions[bot]'
+          git -C published config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C published add diagnostics/archive-smoke.json
+          if ! git -C published diff --cached --quiet; then
+            git -C published commit -m "Verify report archive write access"
+            git -C published push origin HEAD:ashare-reports
+          fi
