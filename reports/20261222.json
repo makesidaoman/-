@@ -1,0 +1,49 @@
+{
+  "date": "20261222",
+  "quality": "partial",
+  "run_id": "50996705670",
+  "run_attempt": "1",
+  "published_at": "2026-12-23T17:19:51.770Z",
+  "report": {
+    "status": "partial",
+    "date": "20261222",
+    "source": "腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 tx,sina",
+    "eligible": 5386,
+    "excluded_st": 195,
+    "suspended": 0,
+    "covered": 5381,
+    "missing": [
+      "301073",
+      "301611",
+      "603213",
+      "603360",
+      "688311"
+    ],
+    "candidates": 32,
+    "checked": 31,
+    "unverified": {
+      "603159": "tx: Unready: 历史日线未覆盖上一交易日；sina: Unready: 历史日线未覆盖上一交易日"
+    },
+    "matches": [
+      {
+        "代码": "001219.SZ",
+        "名称": "青岛食品",
+        "涨幅%": 4.47,
+        "收盘": 16.58,
+        "最低": 15.59,
+        "最高": 16.88,
+        "MA60": "16.47283333333333333333333333",
+        "MA120": "14.40075",
+        "MA250": "14.1958",
+        "均线来源": "tx/close-append"
+      }
+    ],
+    "source_errors": [],
+    "disagreements": [],
+    "universe_ok": false,
+    "inactive_unconfirmed": 0,
+    "suspension_details": {},
+    "excluded_short_history": {},
+    "exclusion_evidence": {}
+  }
+}
