@@ -1,0 +1,40 @@
+{
+  "date": "20261223",
+  "quality": "partial",
+  "run_id": "51352707872",
+  "run_attempt": "1",
+  "published_at": "2026-12-23T17:19:53.613Z",
+  "report": {
+    "status": "partial",
+    "date": "20261223",
+    "source": "腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 tx,sina",
+    "eligible": 5386,
+    "excluded_st": 196,
+    "suspended": 0,
+    "covered": 5380,
+    "missing": [
+      "000656",
+      "002382",
+      "301611",
+      "603213",
+      "605300",
+      "688311"
+    ],
+    "candidates": 36,
+    "checked": 34,
+    "unverified": {
+      "301669": "tx: Unready: 历史有效日线不足或上一交易日缺失；sina: Unready: 历史有效日线不足或上一交易日缺失",
+      "001369": "tx: Unready: 历史有效日线不足或上一交易日缺失；sina: Unready: 历史有效日线不足或上一交易日缺失"
+    },
+    "matches": [],
+    "source_errors": [
+      "上市日期核验：('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))"
+    ],
+    "disagreements": [],
+    "universe_ok": false,
+    "inactive_unconfirmed": 0,
+    "suspension_details": {},
+    "excluded_short_history": {},
+    "exclusion_evidence": {}
+  }
+}
