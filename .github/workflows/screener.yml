@@ -2,15 +2,12 @@ name: A-share screener
 on:
   schedule:
     - cron: '2 7 * * 1-5'
-    - cron: '18 7 * * 1-5' # backup if the main timer is delayed/dropped
-    - cron: '43 7 * * 1-5' # final recovery check
+    - cron: '18 7 * * 1-5'
+    - cron: '43 7 * * 1-5'
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - screener.py
-      - .github/workflows/screener.yml
-      - screener_health.py
       - .github/screener-request.txt
 permissions:
   contents: read
@@ -22,65 +19,49 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      day: ${{ steps.guard.outputs.day }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - name: Check whether today's after-close report already exists
+      - name: Check close date and durable report
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           python - <<'PY'
-          import datetime, json, os, urllib.parse, urllib.request
-          run = True
-          event = os.environ['GITHUB_EVENT_NAME']
+          import base64, datetime, json, os, urllib.request
           now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
-          today = now.date()
-          request = False
-          if event == 'push':
-              with open(os.environ['GITHUB_EVENT_PATH']) as fp:
-                  head = json.load(fp).get('head_commit') or {}
-              paths = set(head.get('added', [])) | set(head.get('modified', []))
-              request = ('.github/screener-request.txt' in paths or
-                         head.get('message', '').startswith('Request close scan ')) and 'screener.py' not in paths
-              print('Dated close scan request:', request)
-              if now.weekday() >= 5 or now.hour < 15:
-                  print('Outside the weekday after-close window. Skipping request.')
+          day = now.strftime('%Y%m%d')
+          run = now.weekday() < 5 and now.hour >= 15
+          base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'}
+          event = os.environ['GITHUB_EVENT_NAME']
+          def read(path):
+              with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=12) as r:
+                  return base64.b64decode(json.load(r)['content']).decode('utf-8')
+          if run and event == 'push':
+              # Every push on this workflow changes only the date request file.
+              marker = read('/contents/.github/screener-request.txt?ref=' + os.environ['GITHUB_SHA']).strip()
+              if marker != day:
+                  print('Outdated close request', marker, day)
                   run = False
-          if run and event in ('schedule', 'push'):
-              close = datetime.datetime.combine(today, datetime.time(7), tzinfo=datetime.timezone.utc)
-              since = close.isoformat().replace('+00:00', 'Z')
-              base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
-              headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-                         'Accept': 'application/vnd.github+json'}
-              def get(path):
-                  with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=12) as r:
-                      return json.load(r)
-              if request:
-                  import base64
-                  marker = get('/contents/.github/screener-request.txt?ref=' + os.environ['GITHUB_SHA'])
-                  day = base64.b64decode(marker['content']).decode('ascii').strip()
-                  if day != today.strftime('%Y%m%d'):
-                      print('Ignoring outdated recovery request.')
-                      run = False
+          if run and event != 'workflow_dispatch':
               try:
-                  query = urllib.parse.urlencode({'branch':'main','status':'success','created':'>='+since,'per_page':100})
-                  for old in get('/actions/workflows/screener.yml/runs?' + query)['workflow_runs']:
-                      if str(old['id']) == os.environ['GITHUB_RUN_ID']:
-                          continue
-                      if old.get('run_started_at', '') < since:
-                          continue
-                      artifacts = get('/actions/runs/' + str(old['id']) + '/artifacts')['artifacts']
-                      if any(a['name']=='ashare-results' and not a['expired'] and a['size_in_bytes']>0 for a in artifacts):
-                          run = False
-                          print('Same-day successful after-close artifact already exists in run', old['id'])
-                          break
+                  saved = json.loads(read('/contents/reports/' + day + '.json?ref=ashare-reports'))
+                  if (saved.get('date') == day and saved.get('report', {}).get('date') == day and
+                      saved.get('quality') in ('ready', 'holiday')):
+                      print('Durable report already exists', day, saved.get('run_id'))
+                      run = False
               except Exception as e:
-                  print('Artifact check unavailable; run the scan safely:', type(e).__name__)
+                  print('No usable durable report yet; scan:', type(e).__name__)
+          print('CLOSE_SCAN_DECISION', day, run, event)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write('run=' + str(run).lower() + '\n')
+              f.write('day=' + day + '\nrun=' + str(run).lower() + '\n')
           PY
       - uses: actions/checkout@v4
         if: steps.guard.outputs.run == 'true'
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         if: steps.guard.outputs.run == 'true'
         with:
@@ -95,11 +76,8 @@ jobs:
         env:
           BARK_KEY: ${{ secrets.BARK_KEY }}
         run: python -u screener.py --once
-      - name: Validate dated report and scan coverage
-        if: steps.guard.outputs.run == 'true'
-        timeout-minutes: 2
-        run: python -u screener_health.py
       - uses: actions/upload-artifact@v4
+        id: upload
         if: always() && steps.guard.outputs.run == 'true'
         with:
           name: ashare-results
@@ -107,4 +85,39 @@ jobs:
           path: |
             results/*.json
             results/*.csv
-          if-no-files-found: ignore # holidays intentionally have no report
+          if-no-files-found: warn
+  publish:
+    needs: scan
+    if: always() && needs.scan.outputs.artifact_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ashare-reports
+          path: published
+      - uses: actions/download-artifact@v4
+        with:
+          name: ashare-results
+          path: incoming
+      - name: Validate and save dated report
+        env:
+          REPORT_DAY: ${{ needs.scan.outputs.day }}
+        run: |
+          python src/screener_health.py --day "$REPORT_DAY" --source incoming --destination published/reports --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          git -C published config user.name 'github-actions[bot]'
+          git -C published config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C published add -- "reports/$REPORT_DAY.json"
+          if git -C published diff --cached --quiet; then
+            echo 'No report change'
+          else
+            git -C published commit -m "Archive A-share close report $REPORT_DAY"
+            git -C published push origin HEAD:ashare-reports
+          fi
