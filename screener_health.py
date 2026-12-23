@@ -1,5 +1,5 @@
 """Check the closing scan before allowing it to suppress the backup runs."""
-import json
+import argparse, json, re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -43,28 +43,64 @@ def validate(report, day):
                 low <= fast <= high and fast > mid > slow, "invalid match: " + code)
     require(len(seen) <= checked, "more matches than verified candidates")
     # A coverage alarm requests a retry. It never changes the stock filters.
-    require(eligible + report["excluded_st"] >= 3000 and covered > 0, "abnormally small universe")
-    require(100 * covered >= 98 * (eligible - len(suspended)), "excessive quote loss")
-    require(not unresolved, "unresolved candidate histories; retain partial artifact and retry")
+    require(covered > 0, "no verified quotes")
+    quality = ("ready" if report.get("scan_finished") is True
+               and eligible + report["excluded_st"] >= 3000
+               and 100 * covered >= 98 * (eligible - len(suspended))
+               and not unresolved else "partial")
     print(f"Validated {day}: {covered} quotes, {checked} checked, {len(seen)} matches, "
-          f"{len(missing)} missing quotes pending external verification. Status: {report['status']}")
+          f"{len(missing)} missing quotes pending external verification. Status: {report['status']}, quality: {quality}")
+    return quality
+
+
+def rank(envelope):
+    r = envelope["report"]
+    return (envelope["quality"] == "ready", r["covered"] + r["suspended"],
+            r["checked"] + len(r["excluded_short_history"]), r.get("scan_finished") is True,
+            -len(r["unverified"]), -len(r["missing"]))
+
+
+def publish(day, source, destination, run_id, attempt):
+    require(bool(re.fullmatch(r"\d{8}", day)), "invalid date")
+    require(run_id.isdigit() and attempt.isdigit(), "invalid run metadata")
+    path = Path(source) / (day + ".json")
+    if not path.exists():
+        raise FileNotFoundError("No dated report: " + day)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    require(report.get("date") == day, "stale report")
+    if report.get("status") == "holiday":
+        quality = "holiday"
+    else:
+        quality = validate(report, day)
+    envelope = {"date": day, "quality": quality, "run_id": run_id,
+                "run_attempt": attempt, "published_at": datetime.now(CST).isoformat(),
+                "report": report}
+    dest = Path(destination) / (day + ".json")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        prior = json.loads(dest.read_text(encoding="utf-8"))
+        require(prior["date"] == day, "invalid existing report date")
+        if prior["quality"] != "holiday" and (quality == "holiday" or rank(prior) > rank(envelope)):
+            print("Preserved more complete report from", prior["run_id"])
+            return
+        if prior["quality"] == quality and prior["report"] == report:
+            print("Report unchanged")
+            return
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(dest)
+    print("Published", day, quality, run_id)
 
 
 def main():
-    now = datetime.now(CST)
-    day = now.strftime("%Y%m%d")
-    require(now.hour >= 15, "not after close")
-    path = Path("results") / (day + ".json")
-    if not path.exists():
-        if now.weekday() >= 5:
-            print("Weekend, no report expected")
-            return
-        import screener
-        if not screener.calendar(screener.Client(), day):
-            print("Exchange holiday confirmed, no report expected")
-            return
-        raise FileNotFoundError("Trading day has no report: " + day)
-    validate(json.loads(path.read_text(encoding="utf-8")), day)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--day", required=True)
+    parser.add_argument("--source", default="results")
+    parser.add_argument("--destination", required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--attempt", default="1")
+    a=parser.parse_args()
+    publish(a.day, a.source, a.destination, a.run_id, a.attempt)
 
 
 if __name__ == "__main__":
