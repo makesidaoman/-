@@ -1,0 +1,34 @@
+{
+  "date": "20261225",
+  "quality": "ready",
+  "run_id": "51744606768",
+  "run_attempt": "1",
+  "published_at": "2026-12-25T15:10:08.855457+08:00",
+  "report": {
+    "status": "partial",
+    "date": "20261225",
+    "source": "腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 tx,sina",
+    "eligible": 5387,
+    "excluded_st": 196,
+    "suspended": 0,
+    "covered": 5383,
+    "missing": [
+      "000656",
+      "603213",
+      "605300",
+      "688311"
+    ],
+    "candidates": 25,
+    "checked": 25,
+    "unverified": {},
+    "matches": [],
+    "source_errors": [],
+    "disagreements": [],
+    "universe_ok": false,
+    "inactive_unconfirmed": 0,
+    "suspension_details": {},
+    "excluded_short_history": {},
+    "exclusion_evidence": {},
+    "scan_finished": true
+  }
+}
