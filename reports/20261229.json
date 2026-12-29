@@ -1,0 +1,70 @@
+{
+  "date": "20261229",
+  "quality": "ready",
+  "run_id": "52469703501",
+  "run_attempt": "1",
+  "published_at": "2026-12-29T15:13:32.431145+08:00",
+  "report": {
+    "status": "partial",
+    "date": "20261229",
+    "source": "腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 tx",
+    "eligible": 5387,
+    "excluded_st": 196,
+    "suspended": 0,
+    "covered": 5382,
+    "missing": [
+      "000656",
+      "000679",
+      "603213",
+      "605300",
+      "688311"
+    ],
+    "candidates": 140,
+    "checked": 137,
+    "unverified": {},
+    "matches": [
+      {
+        "代码": "600189.SH",
+        "名称": "泉阳泉",
+        "涨幅%": 4.97,
+        "收盘": 8.87,
+        "最低": 8.44,
+        "最高": 8.93,
+        "MA60": "8.714333333333333333333333333",
+        "MA120": "8.15225",
+        "MA250": "8.0384",
+        "均线来源": "tx/close-append"
+      },
+      {
+        "代码": "300363.SZ",
+        "名称": "博腾股份",
+        "涨幅%": 4.56,
+        "收盘": 24.06,
+        "最低": 22.85,
+        "最高": 24.55,
+        "MA60": "23.3865",
+        "MA120": "21.57158333333333333333333333",
+        "MA250": "21.05488",
+        "均线来源": "tx/close-append"
+      }
+    ],
+    "source_errors": [
+      "sina名录：ReadTimeout: HTTPConnectionPool(host='vip.stock.finance.sina.com.cn', port=80): Read timed out. (read timeout=12)"
+    ],
+    "disagreements": [],
+    "universe_ok": false,
+    "inactive_unconfirmed": 0,
+    "suspension_details": {},
+    "excluded_short_history": {
+      "688635": "20260527",
+      "001232": "20260804",
+      "920298": "20260916"
+    },
+    "exclusion_evidence": {
+      "688635": "stock_info_sh_name_code",
+      "001232": "stock_info_sz_name_code",
+      "920298": "stock_info_bj_name_code"
+    },
+    "scan_finished": true
+  }
+}
