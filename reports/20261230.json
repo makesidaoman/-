@@ -1,0 +1,50 @@
+{
+  "date": "20261230",
+  "quality": "ready",
+  "run_id": "52700332576",
+  "run_attempt": "1",
+  "published_at": "2026-12-30T15:12:55.494478+08:00",
+  "report": {
+    "status": "partial",
+    "date": "20261230",
+    "source": "腾讯逐股带日期收盘快照 + AKShare 日线；股票名录 tx,sina",
+    "eligible": 5388,
+    "excluded_st": 195,
+    "suspended": 0,
+    "covered": 5385,
+    "missing": [
+      "000656",
+      "000679",
+      "603213"
+    ],
+    "candidates": 42,
+    "checked": 41,
+    "unverified": {},
+    "matches": [
+      {
+        "代码": "688192.SH",
+        "名称": "迪哲医药-U",
+        "涨幅%": 4.92,
+        "收盘": 65.1,
+        "最低": 61.03,
+        "最高": 65.19,
+        "MA60": "61.8075",
+        "MA120": "59.29475",
+        "MA250": "55.99624",
+        "均线来源": "tx/close-append"
+      }
+    ],
+    "source_errors": [],
+    "disagreements": [],
+    "universe_ok": false,
+    "inactive_unconfirmed": 0,
+    "suspension_details": {},
+    "excluded_short_history": {
+      "920071": "20260903"
+    },
+    "exclusion_evidence": {
+      "920071": "stock_info_bj_name_code"
+    },
+    "scan_finished": true
+  }
+}
